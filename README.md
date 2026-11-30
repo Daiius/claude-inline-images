@@ -1,6 +1,6 @@
 # claude-inline-images
 
-Claude Code が `SendUserFile` で送った PNG を、**端末の会話の中に画像として描く** mod（関数の hook の plugin）。
+Claude Code が `SendUserFile` で送った画像を、**端末の会話の中に描く** mod（関数の hook の plugin）。
 
 Claude アプリは `SendUserFile` の画像を自前で表示するが、端末ではそうならない。そこで、呼び出しの行のすぐ下に画像を並べる。
 
@@ -12,7 +12,7 @@ Claude アプリは `SendUserFile` の画像を自前で表示するが、端末
 
 1. `ui.render` の hook で、`SendUserFile` の `ToolUse` の行だけを受け取る
 2. `await next(e)` で元の行をそのまま得る
-3. 送られた PNG を `$.fs` で読み、IHDR から幅と高さを取る
+3. 送られた画像を `$.fs` で読み（PNG 以外は先に PNG へ変換し）、IHDR から幅と高さを取る
 4. 元の行の下に `Image` を並べた木を返す
 
 端末（`e.surface === 'terminal'`）以外では、元の行をそのまま返す。
@@ -36,9 +36,22 @@ Claude Code の `Image` が描ける端末だけ。描けない端末では `[�
 
 `SendUserFile` が使えないセッションでは何もしない。
 
+## 描ける形式
+
+端末の `Image` は PNG（か生の画素）しか受け付けないので、ほかは外部コマンドで PNG にしてから描く。
+
+- PNG はそのまま描く
+- WebP・JPEG・GIF・HEIC は macOS の `sips` を使う（GIF は最初のコマ）。長い辺が 960 px を超えるものは 960 px に縮める（写真をそのまま PNG にすると 2 MiB を超えるため）
+- SVG は `rsvg-convert` があれば幅 960 px で、無ければ `sips` で変換する
+- `sips` は macOS にしか無い。ほかの OS では SVG だけ、`rsvg-convert` があれば描ける
+- 変換した PNG はセッションの scratchpad（`inline-images/`）に置き、セッションの片付けとともに消える。同じセッションの中では、元のパス・更新時刻・大きさが同じなら使い回す
+- scratchpad の無いセッションでは plugin のデータフォルダ（`converted/`）に置き、新しいものから 50 枚だけ残す
+
+変換のために mod が動かすコマンドは `sips`・`rsvg-convert`・`mkdir`・`mv`・`rm`。
+
 ## 守りと、踏んだ落とし穴
 
-- 読む前に `stat` で確かめ、ふつうのファイルで 2 MiB 以下のものだけ読む（パイプやデバイスは読まない）
+- 読む前に `stat` で確かめ、ふつうのファイルで 2 MiB 以下のものだけ読む（パイプやデバイスは読まない）。変換する元の画像も、変換した PNG も 2 MiB まで
 - 辺が 4096 px を超える画像は描かない。エンジンが受け付けず、**その回の描画ごと捨てる**ため（縦に長いページ全体のスクショは当たりうる）
 - 端末は**縮めても元の大きさで展開する**ので、1 回の合計は 1 億 px まで。超えた分は描かない
 - 1 回に 20 枚まで。キャッシュはパス・更新時刻・大きさを鍵に 24 件

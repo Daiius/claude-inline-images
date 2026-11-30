@@ -1,6 +1,6 @@
 import type { Register } from 'claude-code'
 
-// SendUserFile で送った PNG を、端末の会話の中のその呼び出しの行の下に描く。
+// SendUserFile で送った画像を、端末の会話の中のその呼び出しの行の下に描く。
 // 端末（terminal）だけ: アプリは SendUserFile を自前で表示するので触らない。
 
 const MAX_BYTES = 2 * 1024 * 1024
@@ -20,6 +20,13 @@ const GAP = 2
 const CELL_PX_W = 8
 const CELL_PX_H = 16
 const CACHE_ENTRIES = 24
+// 端末の Image は PNG（か生の画素）しか受け付けないので、ほかは sips / rsvg-convert で PNG にしてから描く
+const IMAGE_EXT = /\.(png|webp|jpe?g|gif|heic|svg)$/i
+// 変換する画像の長い辺の上限（描く幅 60 セル ≒ 480 px の倍）。写真をそのまま PNG にすると 2 MiB を超えるため縮める
+const CONVERT_SIDE = 960
+const CONVERT_TIMEOUT_MS = 15_000
+// 変換した PNG は新しいものからこの数だけ残す
+const KEEP_CONVERTED = 50
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 
@@ -41,7 +48,7 @@ function pngSize(base64: string): { width: number; height: number } | null {
   return { width: u32(16), height: u32(20) }
 }
 
-type Loaded = { png: string; width: number; height: number } | { error: string }
+type Loaded = { source: { png: string }; width: number; height: number } | { error: string }
 // 鍵はパス・更新時刻・大きさ（同じパスに上書きされたら読み直す）。古いものから捨てる
 const cache = new Map<string, Promise<Loaded>>()
 
@@ -66,12 +73,11 @@ async function load($: any, path: string): Promise<Loaded> {
     hit = (async (): Promise<Loaded> => {
       try {
         // 確かめた後に大きくなっていても、決めた大きさまでしか読まない
+        if (!/\.png$/i.test(path)) return await convert($, path, key)
         const { base64 } = await $.fs.read(path, { as: 'bytes', length: MAX_BYTES })
         const size = pngSize(base64)
-        if (!size) return { error: 'PNG だけ描きます' }
-        if (size.width < 1 || size.height < 1 || size.width > MAX_SIDE || size.height > MAX_SIDE)
-          return { error: `${size.width}×${size.height} px で、辺が ${MAX_SIDE} px を超えるので描きません` }
-        return { png: base64, ...size }
+        if (!size) return { error: '中身が PNG ではないので描きません' }
+        return checked({ png: base64 }, size)
       } catch (err) {
         return { error: `読めません: ${String(err).slice(0, 80)}` }
       }
@@ -80,6 +86,84 @@ async function load($: any, path: string): Promise<Loaded> {
   cache.set(key, hit)
   while (cache.size > CACHE_ENTRIES) cache.delete(cache.keys().next().value as string)
   return hit
+}
+
+function checked(source: { png: string }, size: { width: number; height: number }): Loaded {
+  if (size.width < 1 || size.height < 1 || size.width > MAX_SIDE || size.height > MAX_SIDE)
+    return { error: `${size.width}×${size.height} px で、辺が ${MAX_SIDE} px を超えるので描きません` }
+  return { source, ...size }
+}
+
+/** FNV-1a を種違いで 2 回（64 bit）。変換した PNG のファイル名にするだけ */
+function hashOf(text: string): string {
+  return [0x811c9dc5, 0x050c5d1f]
+    .map(seed => {
+      let h = seed
+      for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193)
+      return (h >>> 0).toString(16).padStart(8, '0')
+    })
+    .join('')
+}
+
+/** sips -Z は小さい画像も引き伸ばすので、上限を超えるときだけ縮める */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- $ の型を引き回さない
+async function sipsArgv($: any, path: string, out: string): Promise<string[]> {
+  const base = ['/usr/bin/sips', '-s', 'format', 'png']
+  const r = await $.process.run(['/usr/bin/sips', '-g', 'pixelWidth', '-g', 'pixelHeight', path], { timeoutMs: CONVERT_TIMEOUT_MS }).catch(() => null)
+  const side = Math.max(...[...String(r?.stdout ?? '').matchAll(/pixel(?:Width|Height):\s*(\d+)/g)].map(m => Number(m[1])), 0)
+  return [...base, ...(side > CONVERT_SIDE ? ['-Z', String(CONVERT_SIDE)] : []), path, '--out', out]
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- $ の型を引き回さない
+async function prune($: any, dir: string): Promise<void> {
+  const entries = ((await $.fs.list(dir)) as { name: string; kind: string; mtimeMs: number }[])
+    .filter(f => f.kind === 'file' && /^[0-9a-f]{16}\.png$/.test(f.name))
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+  const old = entries.slice(KEEP_CONVERTED).map(f => `${dir}/${f.name}`)
+  if (old.length > 0) await $.process.run(['rm', '-f', '--', ...old])
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- $ の型を引き回さない
+async function convert($: any, file: string, key: string): Promise<Loaded> {
+  // `-` で始まる相対パスをコマンドがオプションと取り違えないように
+  const path = file.startsWith('/') ? file : `./${file}`
+  // scratchpad はセッションの片付けで消える。無いセッションでは plugin のデータフォルダに置き、prune で数を抑える
+  const { scratchpadDir } = await $.session.info()
+  const dir = scratchpadDir ? `${scratchpadDir}/inline-images` : `${(await $.process.hookEnv()).CLAUDE_PLUGIN_DATA}/converted`
+  const out = `${dir}/${hashOf(key)}.png`
+  if (!(await $.fs.exists(out))) {
+    await $.process.run(['mkdir', '-p', dir])
+    // 途中で止まった変換の残りを、次の回に出来上がりと取り違えないよう、別名に書いてから移す
+    const tmp = `${out}.${Date.now().toString(36)}.tmp.png`
+    const isSvg = /\.svg$/i.test(path)
+    // sips も SVG を読めるが、文字や細い線は rsvg-convert の方が正しく描ける。無ければ sips に回す
+    const tries: (() => Promise<string[]>)[] = [
+      ...(isSvg ? [async () => ['rsvg-convert', '-w', String(CONVERT_SIDE), '-f', 'png', '-o', tmp, path]] : []),
+      () => sipsArgv($, path, tmp),
+    ]
+    const names = [...(isSvg ? ['rsvg-convert'] : []), 'sips']
+    let done = false
+    let started = false
+    for (const argvOf of tries) {
+      const r = await $.process.run(await argvOf(), { timeoutMs: CONVERT_TIMEOUT_MS }).catch(() => null)
+      if (r && r.exitCode !== 127) started = true
+      if (r?.exitCode === 0 && (await $.fs.exists(tmp))) {
+        done = (await $.process.run(['mv', '-f', '--', tmp, out]).catch(() => null))?.exitCode === 0
+        if (done) break
+      }
+    }
+    if (!done) {
+      await $.process.run(['rm', '-f', '--', tmp]).catch(() => null)
+      return { error: started ? `PNG に変換できませんでした（${names.join(' / ')}）` : `PNG に変換するコマンドがありません（${names.join(' / ')}）` }
+    }
+    await prune($, dir).catch(() => {})
+  }
+  const { size: bytes } = await $.fs.stat(out)
+  if (bytes > MAX_BYTES) return { error: `PNG にすると ${mib(bytes)} あり、${mib(MAX_BYTES)} を超えるので描きません` }
+  const { base64 } = await $.fs.read(out, { as: 'bytes', length: MAX_BYTES })
+  const size = pngSize(base64)
+  if (!size) return { error: '変換した結果が PNG になっていません' }
+  return checked({ png: base64 }, size)
 }
 
 /** 縦横比を保ったまま、幅と高さの上限に収まるセルの数（セルはおよそ縦長 1:2）。元より大きくは描かない */
@@ -117,9 +201,9 @@ export const register: Register = on => {
     const row = await next(e)
     if (e.surface !== 'terminal' || e.props.isRunning || e.props.isErrored) return row
     const files = ((e.props.input as { files?: unknown })?.files ?? []) as unknown[]
-    const pngs = files.filter((f): f is string => typeof f === 'string' && f.toLowerCase().endsWith('.png'))
-    if (pngs.length === 0) return row
-    const paths = pngs.slice(0, MAX_IMAGES)
+    const images = files.filter((f): f is string => typeof f === 'string' && IMAGE_EXT.test(f))
+    if (images.length === 0) return row
+    const paths = images.slice(0, MAX_IMAGES)
     const { Box, Text, Image } = $.ui.resolve(e) as any
     try {
     let total = 0
@@ -144,7 +228,7 @@ export const register: Register = on => {
       return (
         <Box key={`t${i}`} flexDirection="column" width={tile}>
           <Text bold wrap="truncate-end">{titles[i]}</Text>
-          <Image key={`i${i}`} source={{ png: img.png }} columns={columns} rows={rows} alt={`[画像] ${titles[i]}`} />
+          <Image key={`i${i}`} source={img.source} columns={columns} rows={rows} alt={`[画像] ${titles[i]}`} />
         </Box>
       )
     })
@@ -157,8 +241,8 @@ export const register: Register = on => {
       ),
     ]
     // 子に false / null を混ぜない（描く木として受け付けられないことがある）
-    if (pngs.length > paths.length)
-      parts.push(<Text key="more" dimColor>{`ほか ${pngs.length - paths.length} 枚は描きません（1 回に ${MAX_IMAGES} 枚まで）`}</Text>)
+    if (images.length > paths.length)
+      parts.push(<Text key="more" dimColor>{`ほか ${images.length - paths.length} 枚は描きません（1 回に ${MAX_IMAGES} 枚まで）`}</Text>)
     return (
       <Box flexDirection="column">
         {row}

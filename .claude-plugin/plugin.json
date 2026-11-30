@@ -1,7 +1,7 @@
 {
   "name": "inline-images",
-  "version": "0.1.0",
-  "description": "SendUserFile で送った PNG を、端末の会話の中のその呼び出しの行の下に描く",
+  "version": "0.2.0",
+  "description": "SendUserFile で送った画像を、端末の会話の中のその呼び出しの行の下に描く",
   "author": { "name": "Daiius" },
   "license": "MIT"
 }
