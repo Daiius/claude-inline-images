@@ -2,7 +2,7 @@
 
 Claude Code が `SendUserFile` で送った画像を、**端末の会話の中に描く** mod（関数の hook の plugin）。
 
-Claude アプリは `SendUserFile` の画像を自前で表示するが、端末ではそうならない。そこで、呼び出しの行のすぐ下に画像を並べる。
+Claude アプリは `SendUserFile` の画像を自前で表示するが、端末ではそうならない。そこで、送った結果の行（`● caption` とファイル名の並び）のすぐ下に画像を並べる。
 
 > 開発中です。描き方や対応する端末は、自分で使いながら調整しています。
 
@@ -10,7 +10,7 @@ Claude アプリは `SendUserFile` の画像を自前で表示するが、端末
 
 本体は [`hooks/register.tsx`](./hooks/register.tsx) の 1 ファイル。
 
-1. `ui.render` の hook で、`SendUserFile` の `ToolUse` の行だけを受け取る
+1. `ui.render` の hook で、`SendUserFile` の `ToolResult`（結果）の行だけを受け取る。`ToolUse`（呼び出し）の下に描くと `●` より上に出て、`●` へ飛ぶ操作（tmux の copy mode など）で見失う
 2. `await next(e)` で元の行をそのまま得る
 3. 送られた画像を `$.fs` で読み（PNG 以外は先に PNG へ変換し）、IHDR から幅と高さを取る
 4. 元の行の下に `Image` を並べた木を返す
