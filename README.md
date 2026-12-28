@@ -15,7 +15,7 @@ Claude アプリは `SendUserFile` の画像を自前で表示するが、端末
 3. 送られた画像を `$.fs` で読み（PNG 以外は先に PNG へ変換し）、IHDR から幅と高さを取る
 4. 元の行の下に `Image` を並べた木を返す
 
-端末（`e.surface === 'terminal'`）以外では、元の行をそのまま返す。
+hook の条件に `surface: 'terminal'` を入れてあるので、端末以外（Claude アプリなど）の描画では呼ばれない。
 
 ## 描き方
 

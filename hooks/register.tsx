@@ -198,9 +198,10 @@ function titlesOf(caption: unknown, paths: string[]): string[] {
 }
 
 export const register: Register = on => {
-  on('ui.render', { component: 'ToolResult', props: { tool: 'SendUserFile' } }, async ($, e, next) => {
+  // surface も条件に入れる: 外すとアプリの描画でも呼ばれ、元の行を返すだけでもアプリ自前の画像と二重に見えうる
+  on('ui.render', { surface: 'terminal', component: 'ToolResult', props: { tool: 'SendUserFile' } }, async ($, e, next) => {
     const row = await next(e)
-    if (e.surface !== 'terminal' || e.props.isErrored) return row
+    if (e.props.isErrored) return row
     const output = e.props.output as { attachments?: unknown; caption?: unknown } | undefined
     const files = Array.isArray(output?.attachments) ? output.attachments.map(a => (a as { path?: unknown } | null)?.path) : []
     const images = files.filter((f): f is string => typeof f === 'string' && IMAGE_EXT.test(f))

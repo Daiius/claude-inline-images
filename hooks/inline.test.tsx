@@ -233,3 +233,17 @@ test('結果の形が想定と違うときは、元の行のまま', async ($: a
   expect(tree).not.toContain('inline-images:')
   await ui.unmount()
 })
+
+test('アプリ（mobile・desktop・vscode）では元の行のまま', async ($: any) => {
+  for (const surface of ['mobile', 'desktop', 'vscode'] as const) {
+    const ui = await $.ui.mount({
+      plugin: 'inline-images',
+      surface,
+      component: 'ToolResult',
+      props: { tool: 'SendUserFile', tool_use_id: 't1', output: { attachments: [{ path: '/x/ok.png', size: 1, isImage: true }] }, isErrored: false },
+      viewport: { columns: 120, rows: 40, isFullscreen: true },
+    })
+    expect((await ui.drawn()).type).toBe('engine')
+    await ui.unmount()
+  }
+})
