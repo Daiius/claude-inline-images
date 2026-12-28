@@ -1,6 +1,7 @@
 import type { Register } from 'claude-code'
 
-// SendUserFile で送った画像を、端末の会話の中のその呼び出しの行の下に描く。
+// SendUserFile で送った画像を、端末の会話の中のその結果の行（「● caption」とファイル名の並び）の下に描く。
+// 呼び出しの行（ToolUse）の下に描くと「●」より上に出て、「●」へ飛ぶ操作（tmux の copy mode など）で見失う。
 // 端末（terminal）だけ: アプリは SendUserFile を自前で表示するので触らない。
 
 const MAX_BYTES = 2 * 1024 * 1024
@@ -197,10 +198,12 @@ function titlesOf(caption: unknown, paths: string[]): string[] {
 }
 
 export const register: Register = on => {
-  on('ui.render', { component: 'ToolUse', props: { tool: 'SendUserFile' } }, async ($, e, next) => {
+  // surface も条件に入れる: 外すとアプリの描画でも呼ばれ、元の行を返すだけでもアプリ自前の画像と二重に見えうる
+  on('ui.render', { surface: 'terminal', component: 'ToolResult', props: { tool: 'SendUserFile' } }, async ($, e, next) => {
     const row = await next(e)
-    if (e.surface !== 'terminal' || e.props.isRunning || e.props.isErrored) return row
-    const files = ((e.props.input as { files?: unknown })?.files ?? []) as unknown[]
+    if (e.props.isErrored) return row
+    const output = e.props.output as { attachments?: unknown; caption?: unknown } | undefined
+    const files = Array.isArray(output?.attachments) ? output.attachments.map(a => (a as { path?: unknown } | null)?.path) : []
     const images = files.filter((f): f is string => typeof f === 'string' && IMAGE_EXT.test(f))
     if (images.length === 0) return row
     const paths = images.slice(0, MAX_IMAGES)
@@ -216,7 +219,7 @@ export const register: Register = on => {
       return img
     })
     const width = Math.max(8, (e.viewport?.columns ?? 80) - 4)
-    const titles = titlesOf((e.props.input as { caption?: unknown })?.caption, paths)
+    const titles = titlesOf(output?.caption, paths)
     const shown = loaded.flatMap((img, i) => ('error' in img ? [] : [{ img, i }]))
     // 幅が足りれば横に並べる（1 段に何枚か）。足りなければ 1 枚ずつ縦に
     const perRow = Math.max(1, Math.min(shown.length, Math.floor((width + GAP) / (MIN_TILE_COLUMNS + GAP))))

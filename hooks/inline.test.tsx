@@ -25,8 +25,8 @@ async function draw($: any, on: any, files: string[], caption = CAPTION): Promis
   const ui = await $.ui.mount({
     plugin: 'inline-images',
     surface: 'terminal',
-    component: 'ToolUse',
-    props: { tool: 'SendUserFile', tool_use_id: 't1', input: { files, caption }, isRunning: false, isErrored: false },
+    component: 'ToolResult',
+    props: { tool: 'SendUserFile', tool_use_id: 't1', output: { caption, attachments: files.map(path => ({ path, size: 1, isImage: true })) }, isErrored: false },
     viewport: { columns: 120, rows: 40, isFullscreen: true },
   })
   const tree = JSON.stringify(await ui.drawn()).replace(/"png":"[^"]+"/g, '"png":"…"')
@@ -121,8 +121,8 @@ async function drawConverted($: any, on: any, file: string, opts: ConvertOptions
   const ui = await $.ui.mount({
     plugin: 'inline-images',
     surface: 'terminal',
-    component: 'ToolUse',
-    props: { tool: 'SendUserFile', tool_use_id: 't1', input: { files: [file] }, isRunning: false, isErrored: false },
+    component: 'ToolResult',
+    props: { tool: 'SendUserFile', tool_use_id: 't1', output: { attachments: [{ path: file, size: 1, isImage: true }] }, isErrored: false },
     viewport: { columns: 120, rows: 40, isFullscreen: true },
   })
   const tree = JSON.stringify(await ui.drawn())
@@ -206,4 +206,44 @@ test('変換した PNG は新しいものから 50 枚だけ残す', async ($: a
 test('scratchpad があればそこに変換する', async ($: any, on: any) => {
   const { outs } = await drawConverted($, on, '/x/photo.webp', { scratchpadDir: '/scratch' })
   expect(outs[0]).toMatch(/^\/scratch\/inline-images\/[0-9a-f]{16}\.png$/)
+})
+
+test('呼び出しの行（ToolUse）には描かない（「●」より上に出てしまうため）', async ($: any) => {
+  const ui = await $.ui.mount({
+    plugin: 'inline-images',
+    surface: 'terminal',
+    component: 'ToolUse',
+    props: { tool: 'SendUserFile', tool_use_id: 't1', input: { files: ['/x/ok.png'] }, isRunning: false, isErrored: false },
+    viewport: { columns: 120, rows: 40, isFullscreen: true },
+  })
+  expect(JSON.stringify(await ui.drawn())).not.toContain('"type":"Image"')
+  await ui.unmount()
+})
+
+test('結果の形が想定と違うときは、元の行のまま', async ($: any) => {
+  const ui = await $.ui.mount({
+    plugin: 'inline-images',
+    surface: 'terminal',
+    component: 'ToolResult',
+    props: { tool: 'SendUserFile', tool_use_id: 't1', output: { attachments: [null, {}] }, isErrored: false },
+    viewport: { columns: 120, rows: 40, isFullscreen: true },
+  })
+  const tree = JSON.stringify(await ui.drawn())
+  expect(tree).not.toContain('"type":"Image"')
+  expect(tree).not.toContain('inline-images:')
+  await ui.unmount()
+})
+
+test('アプリ（mobile・desktop・vscode）では元の行のまま', async ($: any) => {
+  for (const surface of ['mobile', 'desktop', 'vscode'] as const) {
+    const ui = await $.ui.mount({
+      plugin: 'inline-images',
+      surface,
+      component: 'ToolResult',
+      props: { tool: 'SendUserFile', tool_use_id: 't1', output: { attachments: [{ path: '/x/ok.png', size: 1, isImage: true }] }, isErrored: false },
+      viewport: { columns: 120, rows: 40, isFullscreen: true },
+    })
+    expect((await ui.drawn()).type).toBe('engine')
+    await ui.unmount()
+  }
 })
